@@ -1,0 +1,21 @@
+# Tested set (Windows 10/11, Python 3.10-3.12). Exact pins for reproducible builds.
+customtkinter==5.2.2
+darkdetect==0.8.0
+Pillow==13.0.0
+# OpenCV 5 removed the Haar face detector used by the classifier: stay on 4.x.
+# NumPy 2.x requires opencv-python-headless >= 4.10.
+opencv-python-headless==4.14.0.94
+numpy==2.4.6
+packaging==26.4
+
+# HEIC/HEIF photos (iPhone). Optional: without it .heic files go to "Needs Review".
+pillow-heif==1.9.0
+
+# Development / tests
+pytest==9.2.0
+
+# Optional extras (not installed by default):
+#   pyinstaller==6.22.3   -> building the .exe  (pip install -r requirements-build.txt)
+#   windnd                -> drag & drop folders from Explorer onto the path fields
+#   easyocr               -> better handwriting OCR (pulls in PyTorch, ~1 GB)
+# Tesseract OCR is a separate Windows program - see README.md.
