@@ -16,7 +16,7 @@ from typing import Iterable, Optional
 from . import config
 from .models import PlanEntry
 from .settings import Settings
-from .utils import full_hash, long_path, norm_key, quick_hash, suffixed_name
+from .utils import absolute_path, full_hash, long_path, norm_key, quick_hash, suffixed_name
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ class PlanStats:
 
 class Planner:
     def __init__(self, dest_root: str, settings: Settings) -> None:
-        self.dest_root = os.path.abspath(dest_root)
+        self.dest_root = absolute_path(dest_root)   # trailing dot/space kept
         self.settings = settings
         self._listings: dict[str, dict[str, tuple[str, int, int]]] = {}
         self._size_index: dict[str, dict[int, list[tuple[str, int, int]]]] = {}

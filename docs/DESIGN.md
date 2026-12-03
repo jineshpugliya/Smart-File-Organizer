@@ -17,7 +17,7 @@ core/fileops.py      copy/move primitives    core/cache.py, settings.py, utils.p
 ```
 
 - **`core/` never imports Tk.** Everything that decides *what happens to files* can be
-  tested headlessly: 86 pytest tests run in about 18 s.
+  tested headlessly: 91 pytest tests run in about 15 s.
 - **The review state lives in `ReviewSession`, not in widgets.** The tree is a
   view: it renders rows from the session and calls `set_checked`, `override` or
   `set_extension_included` back on it. The summary, CSV export and Apply all read

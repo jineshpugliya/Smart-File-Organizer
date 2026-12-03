@@ -400,3 +400,81 @@ def test_rooted_path_without_drive_gets_one():
     from core.utils import long_path as lp, norm_key
     assert os.path.splitdrive(norm_key("\\Data\\x"))[0]
     assert lp("\\Data\\x")[4:6].endswith(":")
+
+
+# --------------------------------------------------------------------------- #
+# Third review round
+# --------------------------------------------------------------------------- #
+
+SURROGATE = "bad\udc80name"
+
+
+def test_cache_handles_unpaired_surrogate_paths(tmp_path):
+    from core.cache import AnalysisCache
+    from core.models import ImageAnalysis
+    cache = AnalysisCache(tmp_path / "cache.db")
+    path = str(tmp_path / (SURROGATE + ".jpg"))
+    cache.put(path, 10, 123, 0, ImageAnalysis(score=0.8, reason="r"))
+    got = cache.get(path, 10, 123, 0)
+    assert got is not None and got.score == 0.8
+    assert cache.get(str(tmp_path / "other.jpg"), 10, 123, 0) is None
+    cache.close()
+
+
+def test_csv_export_with_unpaired_surrogate_name(tmp_path):
+    from core.scanner import ScanResult
+    from core.session import ReviewSession
+    e = make_entry(tmp_path, 0, "x.txt")
+    e.item.name = SURROGATE + ".txt"
+    e.item.path = str(tmp_path / e.item.name)
+    planner = Planner(str(tmp_path / "dest"), Settings())
+    s = ReviewSession(Settings(), str(tmp_path / "src"), str(tmp_path / "dest"), "copy",
+                      [e], ScanResult(), planner)
+    s.replan()
+    out = tmp_path / "plan.csv"
+    assert s.export_csv(str(out)) == 1
+    assert "bad\\udc80name.txt" in out.read_text(encoding="utf-8-sig")
+
+
+def test_find_tesseract_accepts_quoted_path(tmp_path):
+    from core.image_analyzer import find_tesseract
+    exe = tmp_path / "Tesseract OCR" / "tesseract.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"MZ")
+    assert find_tesseract(f'  "{exe}"  ') == str(exe)
+
+
+def test_local_tessdata_beats_global_prefix(tmp_path, monkeypatch):
+    from core.image_analyzer import TesseractOcr
+    (tmp_path / "tessdata").mkdir()
+    monkeypatch.setenv("TESSDATA_PREFIX", r"C:\elsewhere\old")
+    ocr = TesseractOcr(str(tmp_path / "tesseract.exe"))
+    assert ocr._env["TESSDATA_PREFIX"] == str(tmp_path / "tessdata")
+    ocr2 = TesseractOcr(str(tmp_path / "nolocal" / "tesseract.exe"))
+    assert ocr2._env["TESSDATA_PREFIX"] == r"C:\elsewhere\old"
+
+
+def test_root_folder_with_trailing_dot_is_used_as_is(tmp_path):
+    """abspath would turn "src." into "src" - a different folder."""
+    from core.scanner import Scanner, validate_folders
+    dotted = str(tmp_path / "src") + "."
+    plain = tmp_path / "src"
+    plain.mkdir()
+    (plain / "wrong.txt").write_text("x")
+    os.makedirs(long_path(dotted))
+    with open(long_path(os.path.join(dotted, "right.txt")), "w") as fh:
+        fh.write("y")
+    dest = str(tmp_path / "dest") + "."
+    assert validate_folders(dotted, dest).ok
+    res = Scanner(Settings()).scan(dotted, dest)
+    assert [i.name for i in res.items] == ["right.txt"]
+    planner = Planner(dest, Settings())
+    assert planner.dest_root.endswith("dest.")
+    e = res.items[0]
+    from core.models import PlanEntry
+    entries = [PlanEntry(0, e, config.CAT_DOCUMENTS, config.CAT_DOCUMENTS)]
+    planner.resolve(entries)
+    r = Executor(HistoryStore()).run(entries, "copy", dotted, dest)
+    assert r.done == 1
+    assert os.path.exists(long_path(os.path.join(dest, "Documents", "right.txt")))
+    assert not os.path.exists(tmp_path / "dest")

@@ -20,8 +20,8 @@ from typing import Callable, Optional
 from . import config
 from .models import FileItem
 from .settings import IgnoreList, Settings
-from .utils import (clean_folder_input, file_attributes, file_ext, is_within,
-                    is_writable_dir, long_path, norm_key, plain_path)
+from .utils import (absolute_path, clean_folder_input, file_attributes, file_ext,
+                    is_within, is_writable_dir, long_path, norm_key, plain_path)
 
 log = logging.getLogger(__name__)
 
@@ -159,7 +159,7 @@ class Scanner:
     def scan(self, source: str, dest: str, cancel: Optional[threading.Event] = None,
              progress: Optional[ProgressFn] = None) -> ScanResult:
         result = ScanResult()
-        source = os.path.abspath(source)
+        source = absolute_path(source)      # keeps a trailing dot/space in the name
         dest_key = norm_key(dest) if dest else ""
         ignore = _IgnoreMatcher(self.settings.ignore)
         skip_hidden = self.settings.skip_hidden

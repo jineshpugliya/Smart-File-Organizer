@@ -201,6 +201,10 @@ class Dialog(ctk.CTkToplevel, metaclass=_ModalCount):
         # actions check the count so they cannot start twice (e.g. two Apply runs).
         owner = self.master.winfo_toplevel()
         try:
+            previous = self.grab_current()      # e.g. History, open when this appeared
+        except tk.TclError:
+            previous = None
+        try:
             enable_keyboard(self)
             self._place()
             self.deiconify()
@@ -209,8 +213,12 @@ class Dialog(ctk.CTkToplevel, metaclass=_ModalCount):
             self.wait_window()
         finally:
             self._release_modal()
-            if isinstance(owner, Dialog) and owner._alive():
-                owner._grab()     # nested dialog closed: the parent is modal again
+            # Closing releases the grab; hand it back so the dialog underneath (the
+            # owner, or whichever dialog held it) is modal again.
+            for back in (owner, previous):
+                if isinstance(back, Dialog) and back is not self and back._alive():
+                    back._grab()
+                    break
         return self.result
 
     def _grab(self) -> None:

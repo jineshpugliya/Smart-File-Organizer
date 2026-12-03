@@ -252,7 +252,7 @@ class SettingsDialog(Dialog):
         s.history_limit = int(self.v_history.get())
         s.threshold = round(float(self.v_threshold.get()), 2)
         s.ocr_engine = self._ocr_key()
-        s.tesseract_path = self.v_tess.get().strip()
+        s.tesseract_path = self.v_tess.get().strip().strip('"').strip()  # "Copy as path"
         s.ignore = IgnoreList(
             extensions=[x.strip() for x in self.t_ext.get("1.0", "end").replace("\n", ",")
                         .split(",") if x.strip()],

@@ -16,8 +16,8 @@ from .fileops import (Cancelled, SourceDeleteFailed, copy_exclusive, exists, mov
                       next_free_path, temp_path_for)
 from .history import HistoryStore, RunJournal
 from .models import ExecutionResult, FileError, PlanEntry, RunEntry, RunRecord
-from .utils import (describe_os_error, format_size, free_space, long_path, norm_key,
-                    volume_of)
+from .utils import (absolute_path, describe_os_error, format_size, free_space, long_path,
+                    norm_key, volume_of)
 
 log = logging.getLogger(__name__)
 
@@ -69,8 +69,8 @@ class Executor:
             progress: Optional[ProgressFn] = None) -> ExecutionResult:
         cancel = cancel or threading.Event()
         work = [e for e in entries if e.will_run]
-        run, journal = self.history.new_run(mode, os.path.abspath(source_root),
-                                            os.path.abspath(dest_root))
+        run, journal = self.history.new_run(mode, absolute_path(source_root),
+                                            absolute_path(dest_root))
         result = ExecutionResult(run_id=run.run_id, status="in_progress")
         total_files = len(work)
         total_bytes = sum(e.item.size for e in work)
@@ -206,7 +206,7 @@ class Executor:
     @staticmethod
     def _ensure_dir(path: str, run: RunRecord, journal: RunJournal) -> None:
         missing = []
-        probe = os.path.abspath(path)
+        probe = absolute_path(path)
         while not os.path.isdir(long_path(probe)):
             missing.append(probe)
             parent = os.path.dirname(probe)

@@ -38,6 +38,17 @@ class AnalysisCache:
             log.warning("Analysis cache disabled: %s", exc)
             self._conn = None
 
+    @staticmethod
+    def _key(path: str) -> str:
+        """Cache key that SQLite can store. NTFS allows unpaired surrogates in names,
+        which SQLite's UTF-8 encoding rejects: escape those (others are unchanged)."""
+        key = norm_key(path)
+        try:
+            key.encode("utf-8")
+            return key
+        except UnicodeEncodeError:
+            return key.encode("utf-8", "surrogatepass").decode("utf-8", "backslashreplace")
+
     def get(self, path: str, size: int, mtime_ns: int, ocr_mode: int) -> Optional[ImageAnalysis]:
         if self._conn is None:
             return None
@@ -46,9 +57,9 @@ class AnalysisCache:
                 row = self._conn.execute(
                     "SELECT data FROM analysis WHERE path=? AND size=? AND mtime_ns=?"
                     " AND version=? AND ocr=?",
-                    (norm_key(path), size, mtime_ns, config.ANALYZER_VERSION, ocr_mode),
+                    (self._key(path), size, mtime_ns, config.ANALYZER_VERSION, ocr_mode),
                 ).fetchone()
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, ValueError) as exc:     # the cache is optional
                 log.debug("cache get failed: %s", exc)
                 return None
         if not row:
@@ -66,13 +77,13 @@ class AnalysisCache:
             try:
                 self._conn.execute(
                     "INSERT OR REPLACE INTO analysis VALUES (?,?,?,?,?,?)",
-                    (norm_key(path), size, mtime_ns, config.ANALYZER_VERSION, ocr_mode,
+                    (self._key(path), size, mtime_ns, config.ANALYZER_VERSION, ocr_mode,
                      json.dumps(analysis.to_dict())))
                 self._pending += 1
                 if self._pending >= 50:
                     self._conn.commit()
                     self._pending = 0
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, ValueError) as exc:     # the cache is optional
                 log.debug("cache put failed: %s", exc)
 
     def flush(self) -> None:

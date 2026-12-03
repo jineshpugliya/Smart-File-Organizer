@@ -287,6 +287,18 @@ class App(ctk.CTk):
         second click/shortcut still reaches this window; it must not act twice."""
         return self.busy is None and not self._modal_open
 
+    def _after_modals(self, fn) -> None:
+        """Run ``fn`` (which shows a dialog) once no other dialog is open.
+
+        Background results can arrive while e.g. History is open (it may be opened
+        during a scan); stacking a dialog over it would also make follow-up actions
+        such as "Open Settings" be refused, because a modal is still open.
+        """
+        if self._modal_open and not self._closing:
+            self.after(250, lambda: self._after_modals(fn))
+        else:
+            fn()
+
     def _flush_validation(self) -> None:
         """Run a folder check still waiting on its typing delay, so actions never
         use a preview the user has already invalidated by editing a path."""
@@ -480,12 +492,16 @@ class App(ctk.CTk):
                 not self.settings.tesseract_notice_shown:
             self.settings.tesseract_notice_shown = True
             self.settings_store.save(self.settings)
-            choice = dialogs.ask(self, "OCR is not available", ocr_notice,
-                                 [("Open Settings", "settings", "neutral"),
-                                  ("OK", "ok", "primary")], kind="info",
-                                 detail=TESSERACT_HELP if "Tesseract" in ocr_notice else "")
-            if choice == "settings":
-                self.show_settings()
+
+            def notice() -> None:
+                choice = dialogs.ask(self, "OCR is not available", ocr_notice,
+                                     [("Open Settings", "settings", "neutral"),
+                                      ("OK", "ok", "primary")], kind="info",
+                                     detail=TESSERACT_HELP if "Tesseract" in ocr_notice
+                                     else "")
+                if choice == "settings":
+                    self.show_settings()
+            self._after_modals(notice)
 
     # ================================================================== #
     # review actions (called by the tree / pane / filter bar)
@@ -616,7 +632,7 @@ class App(ctk.CTk):
         try:
             n = self.session.export_csv(path)
             self.toast.show(f"Exported {n:,} rows to {os.path.basename(path)}.", "success")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:     # ValueError: e.g. an encoding problem
             dialogs.message(self, "Export failed", str(exc), "error")
 
     # ================================================================== #
@@ -759,14 +775,17 @@ class App(ctk.CTk):
         if self._closing:
             self._finalize_close()
             return
-        choice = dialogs.ResultDialog(self, res, mode).show()
-        if choice == "open":
-            try:
-                open_folder(self.settings.dest)
-            except OSError as exc:
-                self.toast.show(str(exc), "error")
-        elif choice == "undo":
-            self.undo_run()
+
+        def result() -> None:
+            choice = dialogs.ResultDialog(self, res, mode).show()
+            if choice == "open":
+                try:
+                    open_folder(self.settings.dest)
+                except OSError as exc:
+                    self.toast.show(str(exc), "error")
+            elif choice == "undo":
+                self.undo_run()
+        self._after_modals(result)
 
     # ================================================================== #
     # undo
@@ -807,6 +826,11 @@ class App(ctk.CTk):
             self.queue.put(("task_error", "undo", str(exc)))
 
     def _on_undo_inspected(self, run: RunRecord, modified: list) -> None:
+        # Its prompt must not stack over e.g. History; the checks below run when
+        # it actually goes ahead, so a cancel or quit in the meantime still counts.
+        self._after_modals(lambda: self._continue_undo(run, modified))
+
+    def _continue_undo(self, run: RunRecord, modified: list) -> None:
         if self._closing or (self.cancel_event is not None and self.cancel_event.is_set()):
             # The user quit (or pressed Esc) while the files were being checked:
             # nothing has been changed yet, so stop here without asking anything.
@@ -852,7 +876,7 @@ class App(ctk.CTk):
         if self._closing:
             self._finalize_close()
             return
-        dialogs.show_undo_result(self, res)
+        self._after_modals(lambda: dialogs.show_undo_result(self, res))
 
     # ================================================================== #
     # dialogs
@@ -1017,9 +1041,9 @@ class App(ctk.CTk):
             summary = ("The run stopped. Files already processed are recorded in History "
                        "and can be undone there." if task == "apply" else
                        "Something went wrong. No further changes were made.")
-            dialogs.message(self, f"{task.capitalize()} failed", summary, "error",
-                            detail=f"{text}\n\nDetails are in app.log "
-                                   f"({config.app_data_dir()}).")
+            self._after_modals(lambda: dialogs.message(
+                self, f"{task.capitalize()} failed", summary, "error",
+                detail=f"{text}\n\nDetails are in app.log ({config.app_data_dir()})."))
 
     # ================================================================== #
     # theme / close

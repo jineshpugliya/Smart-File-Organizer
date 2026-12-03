@@ -79,6 +79,8 @@ class OcrResult:
 def find_tesseract(custom_path: str = "") -> Optional[str]:
     """Locate tesseract.exe: Settings path, bundled copy, PATH, default installs."""
     candidates: list[str] = []
+    # Explorer's "Copy as path" wraps the path in quotes
+    custom_path = (custom_path or "").strip().strip('"').strip()
     if custom_path:
         candidates.append(custom_path)
         if os.path.isdir(custom_path):
@@ -106,7 +108,10 @@ class TesseractOcr:
         self._env = dict(os.environ)
         self._env["OMP_THREAD_LIMIT"] = "1"
         tessdata = os.path.join(os.path.dirname(exe), "tessdata")
-        if os.path.isdir(tessdata) and "TESSDATA_PREFIX" not in self._env:
+        if os.path.isdir(tessdata):
+            # The language data next to *this* tesseract.exe always wins: a global
+            # TESSDATA_PREFIX left by another install may hold an incompatible
+            # version. Without local tessdata the user's variable is kept.
             self._env["TESSDATA_PREFIX"] = tessdata
 
     def version(self) -> str:

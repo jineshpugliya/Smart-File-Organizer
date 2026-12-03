@@ -208,7 +208,7 @@ pip install -r requirements.txt
 python -m pytest -q
 ```
 
-The test suite (86 tests) covers:
+The test suite (91 tests) covers:
 
 - the scanner: skip rules, hidden files, junctions, ignore list, validation;
 - the classifier, using generated notebook, document, whiteboard, screenshot,

@@ -281,7 +281,10 @@ class ReviewSession:
                       key=lambda t: (-t[1], t[0]))
 
     def export_csv(self, path: str) -> int:
-        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        # backslashreplace: an NTFS name with an unpaired surrogate cannot be encoded
+        # as UTF-8; write it as \udc80 rather than failing the whole export.
+        with open(path, "w", newline="", encoding="utf-8-sig",
+                  errors="backslashreplace") as fh:
             w = csv.writer(fh)
             w.writerow(["Selected", "Name", "Original path", "Size (bytes)", "Modified",
                         "Category", "Destination", "Notes score", "Low confidence",

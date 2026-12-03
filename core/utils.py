@@ -73,6 +73,12 @@ def clean_folder_input(path: str) -> str:
     return _absolute(path) if os.path.isabs(path) else path
 
 
+def absolute_path(path: str) -> str:
+    """Public form of :func:`_absolute`: use instead of ``os.path.abspath`` for any
+    user folder, so "Photos." or "Notes " is never turned into a different folder."""
+    return _absolute(path)
+
+
 def plain_path(path: str) -> str:
     """Strip a ``\\\\?\\`` prefix for display and storage."""
     if path.startswith(_UNC_LONG_PREFIX):
@@ -243,8 +249,8 @@ def read_json(path: Path, default: Any) -> Any:
 
 def free_space(path: str) -> Optional[int]:
     """Free bytes on the volume holding ``path`` (walks up to an existing parent)."""
-    probe = os.path.abspath(path)
-    while probe and not os.path.exists(probe):
+    probe = _absolute(path)
+    while probe and not os.path.exists(long_path(probe)):
         parent = os.path.dirname(probe)
         if parent == probe:
             break
@@ -257,7 +263,7 @@ def free_space(path: str) -> Optional[int]:
 
 
 def volume_of(path: str) -> str:
-    drive, _ = os.path.splitdrive(os.path.abspath(path))
+    drive, _ = os.path.splitdrive(_absolute(path))
     return drive.lower()
 
 
