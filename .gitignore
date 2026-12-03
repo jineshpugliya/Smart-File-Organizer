@@ -178,7 +178,11 @@ cython_debug/
 #  exclude from AI features like autocomplete and code analysis. Recommended for sensitive data
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
-.cursorindexingignore.pytest_xdev/
-.sfo_test_tmp/
-.sfo_test_tmp/crash_src/a0.txt
+.cursorindexingignore
+
+# Smart File Organizer
+# app.spec is the PyInstaller build recipe (build.bat needs it), unlike generated specs
+!app.spec
+# scratch folders created by the test suite and smoke tests
+.pytest_xdev/
 .sfo_test_tmp/

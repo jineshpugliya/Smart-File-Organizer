@@ -62,6 +62,14 @@ def next_free_path(path: str, start: int = 1) -> str:
 def temp_path_for(dst: str) -> str:
     """A free ``.sfo-partial`` name next to ``dst`` (recorded in the journal)."""
     tmp = dst + PARTIAL_SUFFIX
+    folder, name = os.path.split(tmp)
+    if len(name) > 255:
+        # NTFS names stop at 255 characters, so a 244+ character file name has no
+        # room for the suffix: use a short name derived from it instead.
+        import hashlib
+        digest = hashlib.blake2b(os.path.basename(dst).encode("utf-8", "surrogatepass"),
+                                 digest_size=8).hexdigest()
+        tmp = os.path.join(folder, f".sfo-{digest}{PARTIAL_SUFFIX}")
     if exists(tmp):
         tmp = next_free_path(tmp)
     return tmp

@@ -99,6 +99,7 @@ class Executor:
 
         current_name = ""
         finished = False
+        journal_lost = False
         try:
             self._prepare_dest_root(dest_root, run, journal)
             for idx, entry in enumerate(work):
@@ -112,6 +113,19 @@ class Executor:
                 except Cancelled:
                     state["bytes"] = before_bytes
                     break
+                except _JournalLost as exc:
+                    # The file was placed but its record could not be written. Stop
+                    # here: the run is saved as "interrupted", whose undo resolves the
+                    # unconfirmed entry from the files themselves.
+                    result.errors.append(FileError(
+                        entry.item.path, "Done, but the run history could not be written "
+                        f"({describe_os_error(exc)}); the run was stopped. It can still "
+                        "be undone from History."))
+                    done_files += 1
+                    result.done += 1
+                    result.bytes_done += entry.item.size
+                    journal_lost = True
+                    break
                 except SourceDeleteFailed as exc:
                     # recorded as a copy inside _process; report it
                     result.errors.append(FileError(entry.item.path,
@@ -119,6 +133,7 @@ class Executor:
                                                    f"({describe_os_error(exc)})"))
                     done_files += 1
                     result.done += 1
+                    result.bytes_done += entry.item.size
                     state["bytes"] = before_bytes + entry.item.size
                     continue
                 except _Skip as skip:
@@ -142,12 +157,17 @@ class Executor:
                 result.bytes_done += entry.item.size
                 if outcome:
                     result.renamed_at_write += 1
-            finished = True
+            finished = not journal_lost
         finally:
-            journal.close()
+            try:
+                journal.close()
+            except OSError as exc:
+                log.error("Could not close the journal of %s: %s", run.run_id, exc)
+                finished = False
             # An exception escaping the loop means the run stopped part-way: keep it
             # undoable as "interrupted" rather than claiming it completed.
-            run.status = ("cancelled" if cancel.is_set() else
+            run.status = ("interrupted" if journal_lost else
+                          "cancelled" if cancel.is_set() else
                           "completed" if finished else "interrupted")
             run.finished = datetime.now().isoformat(timespec="seconds")
             run.file_count = result.done
@@ -247,19 +267,20 @@ class Executor:
                     target, renamed = next_free_path(target), True
                 except SourceDeleteFailed:
                     rec.action = "copy"
+                    entry.dest_path = target
                     self._confirm(idx, rec, journal)
                     raise
             else:
                 raise FileExistsError(f"Could not find a free name for {entry.item.name}")
-        except SourceDeleteFailed:
-            raise
+        except (SourceDeleteFailed, _JournalLost):
+            raise       # something *was* placed: never write a "fail" line for it
         except BaseException:
             # Nothing was placed: tell undo this begin line is not a pending operation.
             journal.fail(idx)
             raise
 
-        self._confirm(idx, rec, journal)
         entry.dest_path = target
+        self._confirm(idx, rec, journal)
         return renamed
 
     @staticmethod
@@ -270,11 +291,18 @@ class Executor:
             rec.mtime_ns, rec.file_id = st.st_mtime_ns, int(st.st_ino or 0)
         except OSError:
             rec.mtime_ns, rec.file_id = 0, 0
-        journal.done(idx, rec)
+        try:
+            journal.done(idx, rec)
+        except OSError as exc:
+            raise _JournalLost(str(exc)) from exc
 
 
 class _Skip(Exception):
     pass
+
+
+class _JournalLost(Exception):
+    """The operation succeeded but its "done" line could not be written."""
 
 
 def _mtime(path: str) -> int:

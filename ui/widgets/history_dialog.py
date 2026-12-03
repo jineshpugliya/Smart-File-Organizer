@@ -39,8 +39,8 @@ class HistoryDialog(Dialog):
         latest = history.latest_undoable()
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=18, pady=16)
-        ctk.CTkLabel(body, text="Past runs", font=theme.font(18, "bold"), anchor="w").pack(
-            fill="x")
+        heading = ctk.CTkLabel(body, text="Past runs", font=theme.font(18, "bold"), anchor="w")
+        heading.pack(fill="x")
         ctk.CTkLabel(body, text="Only the most recent run that has not been undone can be "
                                 "undone, so undo always happens in reverse order.",
                      font=theme.font(12), text_color=theme.TEXT_MUTED, anchor="w").pack(fill="x")
@@ -53,7 +53,8 @@ class HistoryDialog(Dialog):
         for run in runs:
             self._row(scroll, run, latest is not None and run.run_id == latest.run_id and not busy)
         foot = ctk.CTkFrame(body, fg_color="transparent")
-        foot.pack(fill="x", pady=(12, 0), side="bottom", before=scroll)  # always visible
+        # bottom-anchored ahead of the list, so a short screen never hides Close
+        foot.pack(fill="x", pady=(12, 0), side="bottom", before=heading)
         theme.neutral_button(foot, "Close", self.cancel, width=100, height=34).pack(side="right")
 
     def _row(self, parent, run: RunRecord, can_undo: bool) -> None:

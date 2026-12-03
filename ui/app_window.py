@@ -32,8 +32,8 @@ from core.planner import Planner
 from core.scanner import Scanner, validate_folders
 from core.session import Filters, ReviewSession
 from core.settings import Settings, SettingsStore
-from core.utils import (format_duration, format_size, long_path, open_folder, plain_path,
-                        resource_path, reveal_file)
+from core.utils import (clean_folder_input, format_duration, format_size, long_path,
+                        norm_key, open_folder, plain_path, resource_path, reveal_file)
 from ui import theme
 from ui.widgets import dialogs
 from ui.widgets.filter_bar import FilterBar
@@ -78,6 +78,7 @@ class App(ctk.CTk):
         self.cancel_event: Optional[threading.Event] = None
         self.busy: Optional[str] = None
         self._closing = False
+        self._modal_open = 0        # maintained by dialogs.Dialog.show()
         self._validate_after: Optional[str] = None
         self._folders_ok = False
         self._task_started = 0.0
@@ -257,19 +258,41 @@ class App(ctk.CTk):
             except ValueError:
                 pass
         w, h = min(1400, sw - 60), min(900, sh - 90)
-        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
+        # size is scaled by CTk, the +x+y offset is not: convert it to real pixels
+        x, y = max(0, round((sw - w) / 2 * scale)), max(0, round((sh - h) / 3 * scale))
+        self.geometry(f"{w}x{h}+{x}+{y}")
         if sw < 1200 or sh < 760:
             self.after(50, lambda: self.state("zoomed"))
 
     def _bind_keys(self) -> None:
+        def unless_typing(action):
+            # Ctrl+Z / Ctrl+H / Ctrl+E mean undo-typing / backspace / end-of-line in a
+            # text field; there they must not also open Undo run, History or Export.
+            def handler(_e):
+                if not isinstance(self.focus_get(), (tk.Entry, tk.Text)):
+                    action()
+            return handler
+
         self.bind("<F5>", lambda _e: self.start_scan())
         self.bind("<Control-f>", lambda _e: self.filter_bar.focus_search())
         self.bind("<Control-Return>", lambda _e: self.apply())
-        self.bind("<Control-z>", lambda _e: self.undo_run())
-        self.bind("<Control-e>", lambda _e: self.export_plan())
+        self.bind("<Control-z>", unless_typing(self.undo_run))
+        self.bind("<Control-e>", unless_typing(self.export_plan))
         self.bind("<Escape>", lambda _e: self.cancel_task())
-        self.bind("<Control-h>", lambda _e: self.show_history())
+        self.bind("<Control-h>", unless_typing(self.show_history))
         self.bind("<Control-comma>", lambda _e: self.show_settings())
+
+    def _can_act(self) -> bool:
+        """Nothing running and no dialog open. Until a dialog's grab takes effect a
+        second click/shortcut still reaches this window; it must not act twice."""
+        return self.busy is None and not self._modal_open
+
+    def _flush_validation(self) -> None:
+        """Run a folder check still waiting on its typing delay, so actions never
+        use a preview the user has already invalidated by editing a path."""
+        if self._validate_after:
+            self.after_cancel(self._validate_after)
+            self._validate_now()
 
     # ================================================================== #
     # validation and state
@@ -290,9 +313,12 @@ class App(ctk.CTk):
         else:
             self.validation.configure(text="✓ Ready to scan", text_color=theme.SUCCESS)
         self._folders_ok = result.ok
-        if self.session is not None and not self.session.applied and (
-                os.path.normcase(src) != os.path.normcase(self.session.source)
-                or os.path.normcase(dst) != os.path.normcase(self.session.dest)):
+        s = self.session
+        # Compare normalised paths: "…\src\" and "…\src" are the same folder.
+        if s is not None and not s.applied and (
+                not src or not dst
+                or norm_key(clean_folder_input(src)) != norm_key(s.source)
+                or norm_key(clean_folder_input(dst)) != norm_key(s.dest)):
             self._discard_session("Folders changed — press Scan to build a new preview.")
         self._update_footer()
 
@@ -322,7 +348,8 @@ class App(ctk.CTk):
         self._refresh_undo_button()
         self.source_picker.set_enabled(enabled)
         self.dest_picker.set_enabled(enabled)
-        self.filter_bar.set_enabled(enabled and self.session is not None)
+        live = self.session is not None and not self.session.applied
+        self.filter_bar.set_enabled(enabled and live)
         self._update_footer()
 
     def _refresh_undo_button(self) -> None:
@@ -366,7 +393,7 @@ class App(ctk.CTk):
     # scan
     # ================================================================== #
     def start_scan(self) -> None:
-        if self.busy:
+        if not self._can_act():
             return
         self._validate_now()
         src, dst = self.source_picker.get(), self.dest_picker.get()
@@ -374,7 +401,7 @@ class App(ctk.CTk):
         if not result.ok:
             self.toast.show(result.errors[0], "error")
             return
-        src, dst = os.path.abspath(src), os.path.abspath(dst)
+        src, dst = clean_folder_input(src), clean_folder_input(dst)  # as validated
         self.settings.source, self.settings.dest = src, dst
         self.settings.include_subfolders = bool(self.subfolders_var.get())
         self.settings.mode = self.current_mode()
@@ -526,7 +553,7 @@ class App(ctk.CTk):
         self.settings_store.save(self.settings)
 
     def _filters_changed(self) -> None:
-        if self.session is None:
+        if self.session is None or self.session.applied:
             return
         fb = self.filter_bar
         self.session.filters = Filters(text=fb.text, hidden_categories=set(fb.hidden),
@@ -534,14 +561,18 @@ class App(ctk.CTk):
         self.tree.load(self.session, preserve=True)
 
     def show_extensions(self) -> None:
-        if self.session is None or self.busy:
+        if not self._can_act():
             return
-        res = dialogs.ExtensionDialog(self, self.session.extension_counts()).show()
-        if not res:
+        self._flush_validation()
+        s = self.session
+        if s is None or s.applied:
+            return
+        res = dialogs.ExtensionDialog(self, s.extension_counts()).show()
+        if not res or self.session is not s or s.applied or not self._can_act():
             return
         changed, remember = res
         for ext, included in changed.items():
-            self.session.set_extension_included(ext, included)
+            s.set_extension_included(ext, included)
         if remember:
             self._remember_ignore(extensions=[e for e, inc in changed.items() if not inc and e])
         if changed:
@@ -571,7 +602,10 @@ class App(ctk.CTk):
             self.toast.show(f"Could not open Explorer: {exc}", "error")
 
     def export_plan(self) -> None:
-        if self.session is None or self.busy:
+        if not self._can_act():
+            return
+        self._flush_validation()
+        if self.session is None or self.session.applied:
             return
         name = f"organize_plan_{datetime.now():%Y%m%d_%H%M}.csv"
         path = filedialog.asksaveasfilename(parent=self, defaultextension=".csv",
@@ -649,8 +683,11 @@ class App(ctk.CTk):
     # apply
     # ================================================================== #
     def apply(self) -> None:
+        if not self._can_act():
+            return
+        self._flush_validation()            # may discard a preview for edited paths
         s = self.session
-        if s is None or s.applied or self.busy:
+        if s is None or s.applied:
             return
         mode = self.current_mode()
         s.mode = mode
@@ -666,8 +703,13 @@ class App(ctk.CTk):
             self._update_footer()
             return
         warnings = space_warnings(runnable, mode, s.dest)
-        ok = dialogs.ConfirmApplyDialog(self, s.summary(), mode, s.dest, warnings).show()
-        if not ok:
+        ok = dialogs.ConfirmApplyDialog(self, s.summary(), mode, s.dest, warnings,
+                                        source=s.source).show()
+        # Re-check: while the dialog was open the preview may have been replaced.
+        if not ok or self.session is not s or s.applied or not self._can_act():
+            return
+        if self.current_mode() != mode:
+            self.toast.show("The mode changed — press Apply again to confirm.", "info")
             return
         self.cancel_event = threading.Event()
         self._task_started = time.monotonic()
@@ -727,7 +769,7 @@ class App(ctk.CTk):
     # undo
     # ================================================================== #
     def undo_run(self, run: Optional[RunRecord] = None, confirm: bool = True) -> None:
-        if self.busy:
+        if not self._can_act():
             return
         run = run or self.history.latest_undoable()
         if run is None:
@@ -742,7 +784,7 @@ class App(ctk.CTk):
                              [("Cancel", False, "neutral"), ("Undo", True, "danger")],
                              kind="warning", detail=f"This will {what}.\n"
                                                     f"{run.source_root}  →  {run.dest_root}")
-            if not ok:
+            if not ok or not self._can_act():
                 return
         self.cancel_event = threading.Event()
         self._set_busy("undo")
@@ -762,6 +804,14 @@ class App(ctk.CTk):
             self.queue.put(("task_error", "undo", str(exc)))
 
     def _on_undo_inspected(self, run: RunRecord, modified: list) -> None:
+        if self._closing or (self.cancel_event is not None and self.cancel_event.is_set()):
+            # The user quit (or pressed Esc) while the files were being checked:
+            # nothing has been changed yet, so stop here without asking anything.
+            self._set_busy(None)
+            self.progress.idle("Undo cancelled.")
+            if self._closing:
+                self._finalize_close()
+            return
         delete_modified = False
         if modified:
             items = [(m.new_path, self.history.copy_concern(m) or "changed") for m in modified]
@@ -805,16 +855,18 @@ class App(ctk.CTk):
     # dialogs
     # ================================================================== #
     def show_history(self) -> None:
+        if self._modal_open:
+            return
         run = open_history(self, self.history, busy=self.busy is not None)
         if run is not None:
             self.undo_run(run)
 
     def show_settings(self) -> None:
-        if self.busy:
+        if not self._can_act():
             return
         res = open_settings(self, self.settings, self.cache.clear,
                             lambda: open_folder(str(config.app_data_dir())))
-        if not res:
+        if not res or not self._can_act():
             return
         _action, new = res
         old = self.settings
@@ -839,7 +891,10 @@ class App(ctk.CTk):
             # s.settings is the same object as self.settings, already updated above.
             relabelled = s.set_threshold(old.threshold) if threshold_changed else set()
             others = s.set_organize_others(old.organize_others) if others_changed else set()
-            self._after_change(structural=bool(relabelled or others or replan_needed))
+            # A new threshold changes which photos count as low confidence even when
+            # none changes category, so the tree (and its filter) must be rebuilt.
+            self._after_change(structural=bool(relabelled or others or replan_needed
+                                               or threshold_changed))
             if rescan_needed:
                 self.toast.show("Some changes apply to the next scan. Press Scan to refresh.",
                                 "info", 5000)
@@ -942,8 +997,24 @@ class App(ctk.CTk):
             self.progress.idle(f"{task.capitalize()} failed.")
             if task == "scan":
                 self.tree.show_empty("The scan failed. See the details and try again.")
-            dialogs.message(self, f"{task.capitalize()} failed",
-                            "Something went wrong. No further changes were made.", "error",
+            if task == "apply" and self.session is not None:
+                # Some files may already be organised: this preview is stale, and
+                # applying it again would duplicate them. Whatever was done is in
+                # History and can be undone there.
+                self.session.applied = True
+                self._discard_session("The run stopped with an error. Anything it did is "
+                                      "in History and can be undone there.\n\n"
+                                      "Press Scan to build a fresh preview.")
+                self._update_footer()
+            if self._closing:
+                # The user already chose "Stop and quit"; the poll loop ends once
+                # nothing is busy, so finish closing now (the error is in app.log).
+                self._finalize_close()
+                return
+            summary = ("The run stopped. Files already processed are recorded in History "
+                       "and can be undone there." if task == "apply" else
+                       "Something went wrong. No further changes were made.")
+            dialogs.message(self, f"{task.capitalize()} failed", summary, "error",
                             detail=f"{text}\n\nDetails are in app.log "
                                    f"({config.app_data_dir()}).")
 

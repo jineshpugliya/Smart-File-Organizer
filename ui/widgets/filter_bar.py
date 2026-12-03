@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tkinter as tk
 from collections import Counter
 from typing import Callable, Optional
 
@@ -45,6 +46,13 @@ class FilterBar(ctk.CTkFrame):
         # Packed only while it holds chips: an empty CTkFrame requests its default
         # 200 px height, which would squeeze the preview tree before the first scan.
         self.chip_row = ctk.CTkFrame(self, fg_color="transparent", height=1)
+        # Chips wrap onto as many lines as the width needs (flow layout). Each chip is
+        # a child of chip_row packed *into* one of these line frames (pack -in); the
+        # lines are created before any chip so they never stack above (hide) one.
+        self._lines = [ctk.CTkFrame(self.chip_row, fg_color="transparent", height=1)
+                       for _ in config.CATEGORIES]
+        self._layout: tuple[int, ...] = ()
+        tk.Misc.bind(self, "<Configure>", self._on_resize, "+")
 
     # ------------------------------------------------------------------ #
     def _debounced(self) -> None:
@@ -83,15 +91,53 @@ class FilterBar(ctk.CTkFrame):
             chip = ctk.CTkButton(self.chip_row, text=f"●  {cat.label}  {n:,}", height=28,
                                  width=10, corner_radius=14, font=theme.font(12),
                                  command=lambda k=cat.key: self._toggle(k))
-            chip.pack(side="left", padx=(0, 6), pady=2)
             ToolTip(chip, "Click to show or hide this category")
             self._chips[cat.key] = chip
             self._style_chip(cat.key)
+        self._layout = ()
         if self._chips:
             self.chip_row.pack(fill="x", pady=(theme.PAD, 0))
+            self.update_idletasks()                 # chips need their real widths
+            self._flow()
             enable_keyboard(self.chip_row)
         else:
+            for line in self._lines:
+                line.pack_forget()
             self.chip_row.pack_forget()
+
+    def _on_resize(self, event: tk.Event) -> None:
+        if event.widget is self and self._chips:
+            self._flow(event.width)
+
+    def _flow(self, width: int = 0) -> None:
+        """Lay the chips out left to right, starting a new line when one is full."""
+        chips = list(self._chips.values())
+        width = width or self.winfo_width()
+        if not chips or width <= 1:
+            return
+        gap = round(6 * self._get_widget_scaling())
+        counts: list[int] = [0]
+        used = 0
+        for chip in chips:
+            w = chip.winfo_reqwidth() + gap
+            if counts[-1] and used + w > width:
+                counts.append(0)
+                used = 0
+            counts[-1] += 1
+            used += w
+        layout = tuple(counts)
+        if layout == self._layout:
+            return                                  # height-only change: nothing to do
+        self._layout = layout
+        for chip in chips:
+            chip.pack_forget()
+        for line in self._lines:
+            line.pack_forget()
+        it = iter(chips)
+        for line, n in zip(self._lines, counts):
+            line.pack(fill="x")
+            for _ in range(n):
+                next(it).pack(in_=line, side="left", padx=(0, 6), pady=2)
 
     def _style_chip(self, key: str) -> None:
         chip = self._chips[key]

@@ -56,8 +56,11 @@ class Dialog(ctk.CTkToplevel):
         self.title(title)
         self.result: Any = None
         self.configure(fg_color=theme.BG)
-        self.resizable(resizable, resizable)
+        # transient() must come before CTk's resizable(): in the other order a dialog
+        # destroyed before the event loop runs (e.g. its constructor failed) crashes
+        # the whole process with an access violation inside Tk.
         self.transient(master.winfo_toplevel())
+        self.resizable(resizable, resizable)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.bind("<Escape>", lambda _e: self.cancel())
         self._size = (width, height)
@@ -92,10 +95,13 @@ class Dialog(ctk.CTkToplevel):
         # scheduled 10 ms after creation (and on theme changes); it withdraws and
         # updates the window, so it must not run on a dialog that is already closed
         if self._alive():
+            self._recolouring = True    # it calls update(): a close() in there must wait
             try:
                 super()._windows_set_titlebar_color(color_mode)
             except tk.TclError:
                 pass
+            finally:
+                self._recolouring = False
 
     def _set_scaled_min_max(self) -> None:
         # scheduled 1 s after resizable()/minsize(): a dialog answered with Enter
@@ -119,7 +125,7 @@ class Dialog(ctk.CTkToplevel):
         # would push the buttons off-screen; never ask for more than fits.
         if width is not None and height is not None:
             scale = self._get_window_scaling() or 1.0
-            left, top, right, bottom = work_area(self)
+            left, top, right, bottom = work_area(self.master.winfo_toplevel())
             width = min(width, int((right - left - 16) / scale))
             height = min(height, int((bottom - top - _TITLE_BAR * scale) / scale))
         return super().minsize(width, height)
@@ -148,22 +154,38 @@ class Dialog(ctk.CTkToplevel):
         self.geometry(f"{max(1, round(w / scale))}x{max(1, round(h / scale))}+{x}+{y}")
 
     def show(self) -> Any:
-        enable_keyboard(self)
-        self._place()
-        self.deiconify()
-        self.lift()
-        self.after(60, self._grab)
-        self.wait_window()
+        # The owner counts open modals: until the grab below takes effect, a second
+        # click or shortcut still reaches the main window, and its actions check
+        # this counter so they cannot start twice (e.g. two Apply runs).
+        owner = self.master.winfo_toplevel()
+        owner._modal_open = getattr(owner, "_modal_open", 0) + 1
+        try:
+            enable_keyboard(self)
+            self._place()
+            self.deiconify()
+            self.lift()
+            self._grab()
+            self.wait_window()
+        finally:
+            owner._modal_open -= 1
         return self.result
 
     def _grab(self) -> None:
+        if not self._alive():
+            return
         try:
+            self.update_idletasks()
             self.grab_set()
             self.focus_force()
-        except tk.TclError:
-            self.after(60, self._grab)
+        except tk.TclError:          # not viewable yet: try again shortly
+            self.after(20, self._grab)
 
     def close(self, result: Any = None) -> None:
+        if getattr(self, "_recolouring", False):
+            # Enter/Esc processed inside CTk's titlebar update(): destroying now would
+            # pull the window out from under that code. Close right after it returns.
+            self.after(15, lambda: self.close(result))
+            return
         self.result = result
         try:
             self.grab_release()
@@ -234,7 +256,7 @@ def ask(master, title: str, text: str, buttons: Sequence[tuple[str, Any, str]],
 
 class ConfirmApplyDialog(Dialog):
     def __init__(self, master, summary: Summary, mode: str, dest: str,
-                 warnings: list[str]) -> None:
+                 warnings: list[str], source: str = "") -> None:
         super().__init__(master, "Confirm", width=540, height=10)
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=22, pady=20)
@@ -243,8 +265,10 @@ class ConfirmApplyDialog(Dialog):
                                font=theme.font(20, "bold"), anchor="w")
         heading.pack(fill="x")
         rows = [("Files", f"{summary.selected:,}"),
-                ("Total size", format_size(summary.selected_bytes)),
-                ("Destination", dest),
+                ("Total size", format_size(summary.selected_bytes))]
+        if source:
+            rows.append(("From", source))
+        rows += [("Destination", dest),
                 ("Renamed (name clashes)", f"{summary.conflicts:,}"),
                 ("Excluded / left in place", f"{summary.excluded:,}")]
         if summary.duplicates:
@@ -381,11 +405,12 @@ class ExtensionDialog(Dialog):
             ctk.CTkCheckBox(scroll, text=f"{label}   ·   {total:,} files{state}", variable=var,
                             font=theme.font(13)).pack(fill="x", padx=10, pady=3)
         self.remember = tk.BooleanVar(value=False)
+        # bottom-anchored and packed before the list, so a short screen never clips them
+        remember = ctk.CTkCheckBox(body, text="Remember excluded types in the ignore list",
+                                   variable=self.remember, font=theme.font(12))
+        remember.pack(fill="x", pady=(10, 0), side="bottom", before=heading)
         row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(fill="x", pady=(12, 0), side="bottom", before=heading)  # never clipped
-        ctk.CTkCheckBox(body, text="Remember excluded types in the ignore list",
-                        variable=self.remember, font=theme.font(12)).pack(
-            fill="x", pady=(10, 0), side="bottom", before=heading)
+        row.pack(fill="x", pady=(12, 0), side="bottom", before=remember)
         theme.primary_button(row, "Apply", self._ok, width=110, height=34).pack(side="right")
         theme.neutral_button(row, "Cancel", self.cancel, width=100, height=34).pack(
             side="right", padx=8)

@@ -20,8 +20,8 @@ from typing import Callable, Optional
 from . import config
 from .models import FileItem
 from .settings import IgnoreList, Settings
-from .utils import (file_attributes, file_ext, is_within, is_writable_dir, long_path,
-                    norm_key, plain_path)
+from .utils import (clean_folder_input, file_attributes, file_ext, is_within,
+                    is_writable_dir, long_path, norm_key, plain_path)
 
 log = logging.getLogger(__name__)
 
@@ -53,9 +53,9 @@ class ScanResult:
 
 def find_destination_marker(path: str) -> Optional[str]:
     """Return the managed destination root containing ``path``, if any."""
-    probe = os.path.abspath(path)
+    probe = plain_path(long_path(path))          # absolute, trailing dots kept
     while True:
-        if os.path.isfile(os.path.join(probe, config.DESTINATION_MARKER)):
+        if os.path.isfile(long_path(os.path.join(probe, config.DESTINATION_MARKER))):
             return probe
         parent = os.path.dirname(probe)
         if parent == probe:
@@ -69,16 +69,26 @@ def validate_folders(source: str, dest: str, mode: str = "copy",
     creates and deletes a temp file, so it is only used right before Apply (live
     validation and Scan must never touch the user's folders)."""
     res = ValidationResult()
-    source, dest = source.strip().strip('"'), dest.strip().strip('"')
+    source, dest = clean_folder_input(source), clean_folder_input(dest)
+    # every check goes through long_path: plain calls fail beyond 260 characters
     if not source:
         res.errors.append("Pick a source folder to begin.")
-    elif not os.path.isdir(source):
+    elif not os.path.isabs(source):
+        res.errors.append("Enter the full path of the source folder (for example D:\\Photos).")
+    elif not os.path.isdir(long_path(source)):
         res.errors.append("The source folder does not exist.")
+    dest_parent = ""                     # set when the destination must be created
     if not dest:
         res.errors.append("Pick a destination folder.")
-    elif not os.path.isdir(dest):
-        parent = os.path.dirname(os.path.abspath(dest))
-        if os.path.isdir(parent):
+    elif not os.path.isabs(dest):
+        res.errors.append("Enter the full path of the destination folder "
+                          "(for example D:\\Organized).")
+    elif not os.path.isdir(long_path(dest)):
+        parent = os.path.dirname(dest)
+        if os.path.lexists(long_path(dest)):
+            res.errors.append("The destination is a file, not a folder.")
+        elif parent != dest and os.path.isdir(long_path(parent)):
+            dest_parent = parent
             res.warnings.append("Destination doesn't exist yet; it will be created on Apply.")
         else:
             res.errors.append("The destination folder does not exist.")
@@ -98,10 +108,14 @@ def validate_folders(source: str, dest: str, mode: str = "copy",
         return res
     if is_within(source, dest):
         res.warnings.append("The source is inside the destination folder.")
-    if not os.access(source, os.R_OK):
+    if not os.access(long_path(source), os.R_OK):
         res.errors.append("The source folder cannot be read.")
     if probe_write:
-        if os.path.isdir(dest) and not is_writable_dir(dest):
+        if dest_parent:
+            if not is_writable_dir(dest_parent):
+                res.errors.append("The destination folder cannot be created: no write "
+                                  f"access to {dest_parent}.")
+        elif not is_writable_dir(dest):
             res.errors.append("The destination folder is not writable.")
         if mode == "move" and not res.errors and not is_writable_dir(source):
             res.errors.append("Move mode needs write access to the source folder.")

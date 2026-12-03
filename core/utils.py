@@ -50,7 +50,27 @@ def _absolute(path: str) -> str:
     ("notes.txt " -> "notes.txt"), so a file with such a name would be confused
     with its sibling. Already-absolute paths are only normalised.
     """
-    return os.path.normpath(path) if os.path.isabs(path) else os.path.abspath(path)
+    # "\Data" counts as absolute on Python 3.11 but has no drive: let abspath add
+    # the current drive, or keys and \\?\ paths would come out without one.
+    if os.path.isabs(path) and (not IS_WINDOWS or os.path.splitdrive(path)[0]):
+        return os.path.normpath(path)
+    return os.path.abspath(path)
+
+
+def clean_folder_input(path: str) -> str:
+    """Normalise a folder path typed or pasted by the user ("" stays "").
+
+    Strips quotes/whitespace, turns a bare drive ("D:", which Windows reads as that
+    drive's *current directory*) into its root, and normalises absolute paths
+    without stripping trailing dots/spaces. Relative paths are returned as typed
+    so validation can reject them.
+    """
+    path = path.strip().strip('"').strip()
+    if not path:
+        return ""
+    if IS_WINDOWS and len(path) == 2 and path[1] == ":" and path[0].isalpha():
+        path += os.sep
+    return _absolute(path) if os.path.isabs(path) else path
 
 
 def plain_path(path: str) -> str:
@@ -242,8 +262,9 @@ def volume_of(path: str) -> str:
 
 
 def is_writable_dir(path: str) -> bool:
+    """Create and delete a temp file in ``path`` (works beyond MAX_PATH)."""
     try:
-        fd, tmp = tempfile.mkstemp(prefix=".sfo-write-test-", dir=path)
+        fd, tmp = tempfile.mkstemp(prefix=".sfo-write-test-", dir=long_path(path))
         os.close(fd)
         os.remove(tmp)
         return True
