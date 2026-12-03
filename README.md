@@ -208,7 +208,7 @@ pip install -r requirements.txt
 python -m pytest -q
 ```
 
-The test suite (72 tests) covers:
+The test suite (86 tests) covers:
 
 - the scanner: skip rules, hidden files, junctions, ignore list, validation;
 - the classifier, using generated notebook, document, whiteboard, screenshot,
@@ -219,10 +219,12 @@ The test suite (72 tests) covers:
 - undo round trips for copy, move, modified copies and crashed runs;
 - the review session;
 - data-safety edge cases (`tests/test_safety.py`):
-  - undo never deletes a file the app didn't create;
-  - crash recovery;
+  - undo never deletes a file the app didn't create, nor the last copy of one;
+  - crash recovery, including a lost "done" record and a power cut mid-move;
+  - undo refusing to run while the destination drive is disconnected;
   - false duplicates;
-  - unusual file names;
+  - unusual file names, including 250-character names and paths over 260
+    characters in folder validation;
   - corrupt settings;
   - a real cross-drive undo, which runs only when the project and the temp folder
     are on different drives;

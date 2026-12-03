@@ -226,6 +226,14 @@ class SettingsDialog(Dialog):
         return next((k for k, v in OCR_LABELS.items() if v == label), "tesseract")
 
     def _reset(self) -> None:
+        from ui.widgets.dialogs import ask
+        if not ask(self, "Reset settings",
+                   "Reset every setting to its default?",
+                   [("Cancel", False, "neutral"), ("Reset", True, "danger")],
+                   kind="warning",
+                   detail="This includes the ignore list, threshold and OCR settings. "
+                          "Your folders, mode and theme are kept."):
+            return
         defaults = Settings()
         keep = {k: getattr(self.original, k) for k in ("source", "dest", "mode", "theme",
                                                        "include_subfolders", "window_geometry",

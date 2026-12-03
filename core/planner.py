@@ -21,6 +21,9 @@ from .utils import full_hash, long_path, norm_key, quick_hash, suffixed_name
 log = logging.getLogger(__name__)
 
 _CAT_ORDER = {c.key: i for i, c in enumerate(config.CATEGORIES)}
+# normcase for a single file name: on Windows that is just lower() (names hold no
+# slashes), and str.lower is ~3x faster than os.path.normcase in this hot loop.
+_ncase = str.lower if os.name == "nt" else os.path.normcase
 
 
 @dataclass
@@ -64,9 +67,10 @@ class Planner:
         self._quick_index.clear()
 
     # ------------------------------------------------------------------ #
-    def _listing(self, directory: str) -> dict[str, tuple[str, int, int]]:
+    def _listing(self, directory: str,
+                 key: Optional[str] = None) -> dict[str, tuple[str, int, int]]:
         """normcase(name) -> (full path, size or -1 for folders, mtime_ns)."""
-        key = norm_key(directory)
+        key = key or norm_key(directory)
         cached = self._listings.get(key)
         if cached is not None:
             return cached
@@ -80,7 +84,7 @@ class Planner:
                         mtime = st.st_mtime_ns
                     except OSError:
                         size, mtime = -1, 0
-                    listing[os.path.normcase(e.name)] = (os.path.join(directory, e.name),
+                    listing[_ncase(e.name)] = (os.path.join(directory, e.name),
                                                         size, mtime)
         except FileNotFoundError:
             pass
@@ -168,7 +172,7 @@ class Planner:
                                                  e.id))
         preserve = self.settings.preserve_structure
         skip_dups = self.settings.skip_duplicates
-        dirs: dict[tuple[str, str], tuple[str, str]] = {}
+        dirs: dict[tuple[str, str], tuple[str, str, dict]] = {}
         claimed: dict[str, set[str]] = defaultdict(set)
         next_suffix: dict[tuple[str, str], int] = {}
         # earlier files of this batch: unhashed by size, and hashed by (size, quick)
@@ -189,9 +193,9 @@ class Planner:
             cached = dirs.get(dir_key)
             if cached is None:
                 tdir = self.target_dir(entry)
-                cached = dirs[dir_key] = (tdir, norm_key(tdir))
-            tdir, dkey = cached
-            listing = self._listing(tdir)
+                dkey = norm_key(tdir)
+                cached = dirs[dir_key] = (tdir, dkey, self._listing(tdir, dkey))
+            tdir, dkey, listing = cached
 
             if skip_dups:
                 rec = (item.path, item.size, item.mtime_ns)
@@ -227,18 +231,18 @@ class Planner:
 
             taken = claimed[dkey]
             name = item.name
-            base_key = os.path.normcase(name)
+            base_key = _ncase(name)
             if base_key in listing or base_key in taken:
                 n = next_suffix.get((dkey, base_key), 1)
                 while True:
                     name = suffixed_name(item.name, n)
-                    k = os.path.normcase(name)
+                    k = _ncase(name)
                     if k not in listing and k not in taken:
                         break
                     n += 1
                 next_suffix[(dkey, base_key)] = n + 1
                 entry.renamed = True
                 stats.conflicts += 1
-            taken.add(os.path.normcase(name))
+            taken.add(_ncase(name))
             entry.dest_path = os.path.join(tdir, name)
         return stats

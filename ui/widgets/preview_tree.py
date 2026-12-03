@@ -410,7 +410,8 @@ class PreviewTree(ctk.CTkFrame):
     def selected_file_entry(self) -> Optional[PlanEntry]:
         sel = self.tree.selection()
         if len(sel) == 1 and sel[0].startswith("e|"):
-            return self.entries_for(sel[0])[0]
+            entries = self.entries_for(sel[0])     # empty if the row went stale
+            return entries[0] if entries else None
         return None
 
     def _toggle_entries(self, entries: list[PlanEntry]) -> None:

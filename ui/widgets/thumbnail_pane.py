@@ -91,6 +91,9 @@ class ThumbnailPane(ctk.CTkScrollableFrame):
         self.reveal_btn = theme.neutral_button(actions, "Open file location", self._reveal,
                                                height=32)
         self.reveal_btn.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=(8, 0))
+        self.auto_btn = theme.neutral_button(actions, "↺  Reset to automatic category",
+                                             self._reset_override, height=32)
+        ToolTip(self.auto_btn, "Undo your manual choice; the classifier decides again")
         ToolTip(self.notes_btn, "Override: put this photo in Photos/Notes_and_Documents")
         ToolTip(self.general_btn, "Override: put this photo in Photos/General")
         self.show_nothing()
@@ -106,6 +109,7 @@ class ThumbnailPane(ctk.CTkScrollableFrame):
     def show_nothing(self, text: str = "Select a file to see its preview,\n"
                                        "category and classification reason.") -> None:
         self.entry = None
+        self._group: Optional[tuple[list[PlanEntry], str]] = None
         self.image_label.configure(image=self._blank, text=text, text_color=theme.TEXT_MUTED,
                                    font=theme.font(12))
         self._ctk_image = None
@@ -118,6 +122,7 @@ class ThumbnailPane(ctk.CTkScrollableFrame):
 
     def show_group(self, entries: list[PlanEntry], title: str) -> None:
         self.show_nothing(text="")
+        self._group = (entries, title)          # so refresh() can recount it
         self.image_label.configure(text="🗂", font=theme.font(48))
         selected = sum(1 for e in entries if e.will_run)
         size = sum(e.item.size for e in entries)
@@ -128,6 +133,7 @@ class ThumbnailPane(ctk.CTkScrollableFrame):
 
     def show_entry(self, e: PlanEntry) -> None:
         self.entry = e
+        self._group = None
         s = self.app.session
         self._set_detail_visible(True)
         self.image_label.configure(image=self._blank, text="Loading preview…",
@@ -179,10 +185,19 @@ class ThumbnailPane(ctk.CTkScrollableFrame):
         if is_photo:
             self.notes_btn.master.grid()
         self.toggle_btn.configure(text="Exclude" if e.checked else "Include")
+        if e.overridden:
+            self.auto_btn.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        else:
+            self.auto_btn.grid_remove()
         self.app.request_thumbnail(e)
 
-    def set_thumbnail(self, entry_id: int, image: Optional[Image.Image]) -> None:
-        if self.entry is None or self.entry.id != entry_id:
+    def set_thumbnail(self, entry_id: int, image: Optional[Image.Image],
+                      key: Optional[tuple] = None) -> None:
+        # Entry ids restart at 0 on every scan, so also match the file itself: a
+        # late preview from the previous scan must not land on a different file.
+        e = self.entry
+        if e is None or e.id != entry_id or (
+                key is not None and tuple(key[:2]) != (e.item.path, e.item.mtime_ns)):
             return
         if image is None:
             self.image_label.configure(image=self._blank, text="No preview available")
@@ -201,6 +216,10 @@ class ThumbnailPane(ctk.CTkScrollableFrame):
         if self.entry is not None:
             self.app.override([self.entry.id], category)
 
+    def _reset_override(self) -> None:
+        if self.entry is not None:
+            self.app.reset_override([self.entry.id])
+
     def _toggle(self) -> None:
         if self.entry is not None:
             self.app.set_checked([self.entry.id], not self.entry.checked)
@@ -210,7 +229,10 @@ class ThumbnailPane(ctk.CTkScrollableFrame):
             self.app.reveal(self.entry.item.path)
 
     def refresh(self) -> None:
-        if self.entry is not None:
+        if self._group is not None:
+            entries, title = self._group
+            self.show_group(entries, title)
+        elif self.entry is not None:
             s = self.app.session
             if s is not None and self.entry.id in s.by_id:
                 self.show_entry(s.by_id[self.entry.id])

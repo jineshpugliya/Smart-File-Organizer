@@ -161,7 +161,13 @@ class FilterBar(ctk.CTkFrame):
         self.hidden.clear()
         if self.text:
             self.search.delete(0, "end")
-            self.search._activate_placeholder()  # noqa: SLF001
+            focused = self.focus_get()
+            if focused is not None and str(focused).startswith(str(self.search)):
+                # Showing the placeholder in a focused entry makes it real text that
+                # the next keystroke appends to: leave the field empty and focused.
+                pass
+            else:
+                self.search._activate_placeholder()  # noqa: SLF001
         self.low_conf.deselect()
         for k in self._chips:
             self._style_chip(k)

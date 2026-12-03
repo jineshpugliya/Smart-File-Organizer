@@ -17,7 +17,7 @@ core/fileops.py      copy/move primitives    core/cache.py, settings.py, utils.p
 ```
 
 - **`core/` never imports Tk.** Everything that decides *what happens to files* can be
-  tested headlessly: 72 pytest tests run in about 16 s.
+  tested headlessly: 86 pytest tests run in about 18 s.
 - **The review state lives in `ReviewSession`, not in widgets.** The tree is a
   view: it renders rows from the session and calls `set_checked`, `override` or
   `set_extension_included` back on it. The summary, CSV export and Apply all read
@@ -95,14 +95,28 @@ The journal is **append-only JSON lines**, one `RunEntry` per operation:
   *pending*. Only a crash can leave one, so pending entries are considered **only
   for `interrupted` runs**, and only with unambiguous evidence:
   - **Move:** if the original is gone and the file is at its destination, it is
-    moved back. Moving back never deletes anything.
+    moved back, even if it was edited since. Moving back never deletes anything.
   - **Copy, or a cross-drive move that stopped before deleting the original:** the
     destination file is removed only if it is byte-identical to the original.
-  - Leftover `.sfo-partial` files are removed.
+  - **Power cut in a cross-drive move:** if the original is gone and only the
+    complete `.sfo-partial` exists (the rename into place was lost), that temp
+    file is moved back as the original.
+  - Other `.sfo-partial` files are removed only while a complete copy exists
+    elsewhere.
+  - Anything ambiguous is kept and listed in the undo report, never skipped
+    silently.
+- If the `done` line can't be written after a file was placed (for example, the
+  system drive is full), the run stops and is saved as `interrupted`, so the
+  recovery above applies to that file.
+- Undo refuses to start while the destination folder or the source drive is
+  unavailable (unplugged USB drive, sleeping NAS). Otherwise every file would look
+  "missing" and the run would be marked undone for good.
 - Undo is **LIFO**: only the latest undoable run can be undone, because later runs
   may depend on files an earlier one placed.
 - **Copy undo** deletes a copy only if all of these hold:
-  - its size and mtime match the journal;
+  - its size and mtime match the journal. If only the mtime differs and the copy
+    is still byte-identical to its original, it counts as unchanged: FAT and exFAT
+    drives shift every mtime by an hour after a daylight-saving change;
   - its NTFS file ID still matches, so a different file moved into its place is
     not mistaken for the copy;
   - its original still exists, otherwise the copy may now be the only one.
@@ -111,10 +125,18 @@ The journal is **append-only JSON lines**, one `RunEntry` per operation:
   *Delete anyway*.
 - **Move undo across drives:** the original's read-only flag is cleared before it
   is deleted. If the organised file still can't be deleted, the copy just restored
-  is removed again, so retries never leave `a_1`, `a_2`… behind.
+  is removed again, so retries never leave `a_1`, `a_2`… behind. That happens only
+  while the organised file is verifiably still there: a delete can fail after it
+  actually happened (a lost network reply), and then the restored file is the only
+  copy. On a retry, an original that is byte-identical to the organised file means
+  an earlier undo already copied it back, so only the organised duplicate is
+  removed.
 - A run is marked `undone` only if nothing failed. Otherwise it stays undoable so
   the user can retry after closing whatever locked the files. The run's
-  `.sfo-destination` marker is removed once none of its files remain.
+  `.sfo-destination` marker is removed once none of its files remain and no other
+  undoable run uses the same destination.
+- Temp names: `name + .sfo-partial`, or `.sfo-<hash>.sfo-partial` when the name is
+  too long (244+ characters) to take the suffix within NTFS's 255-character limit.
 
 ## 5. Notes vs General scoring
 

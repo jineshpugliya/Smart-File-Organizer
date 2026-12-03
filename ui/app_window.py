@@ -9,6 +9,7 @@ import gc
 import logging
 import os
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -248,15 +249,14 @@ class App(ctk.CTk):
         sh = int(self.winfo_screenheight() / scale)
         self.minsize(min(1000, sw - 40), min(620, sh - 80))
         saved = self.settings.window_geometry
-        if saved:
-            try:
-                size = saved.split("+")[0]
-                w, h = (int(v) for v in size.split("x"))
-                if w <= sw and h <= sh - 40:
-                    self.geometry(saved)
-                    return
-            except ValueError:
-                pass
+        m = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", saved or "")
+        if m:
+            w, h, x, y = (int(v) for v in m.groups())
+            # The title bar must be on a connected monitor (a saved position from an
+            # unplugged second screen would open the window where nobody sees it).
+            if w <= sw and h <= sh - 40 and dialogs.point_on_a_monitor(x + 60, y + 12):
+                self.geometry(saved)
+                return
         w, h = min(1400, sw - 60), min(900, sh - 90)
         # size is scaled by CTk, the +x+y offset is not: convert it to real pixels
         x, y = max(0, round((sw - w) / 2 * scale)), max(0, round((sh - h) / 3 * scale))
@@ -624,14 +624,17 @@ class App(ctk.CTk):
     # ================================================================== #
     def request_thumbnail(self, entry: PlanEntry) -> None:
         key = (entry.item.path, entry.item.mtime_ns, theme.is_dark())
+        self._thumb_wanted = key
         if key in self.thumb_cache:
             self.thumb_cache.move_to_end(key)
-            self.pane.set_thumbnail(entry.id, self.thumb_cache[key])
+            self.pane.set_thumbnail(entry.id, self.thumb_cache[key], key)
             return
         item, eid = entry.item, entry.id
         self.thumb_pool.submit(self._thumb_worker, eid, key, item.path, item.ext)
 
     def _thumb_worker(self, eid: int, key: tuple, path: str, ext: str) -> None:
+        if key != getattr(self, "_thumb_wanted", key):
+            return      # the user has moved on (arrowing through rows): skip stale work
         img: Optional[Image.Image] = None
         try:
             if ext in config.IMAGE_EXT or ext in config.RAW_EXT:
@@ -990,7 +993,7 @@ class App(ctk.CTk):
             self.thumb_cache[key] = img
             while len(self.thumb_cache) > THUMB_CACHE_SIZE:
                 self.thumb_cache.popitem(last=False)
-            self.pane.set_thumbnail(eid, img)
+            self.pane.set_thumbnail(eid, img, key)
         elif kind == "task_error":
             _, task, text = msg
             self._set_busy(None)

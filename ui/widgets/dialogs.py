@@ -46,8 +46,50 @@ def work_area(widget: tk.Misc) -> tuple[int, int, int, int]:
         return 0, 0, 1366, 720
 
 
-class Dialog(ctk.CTkToplevel):
+def point_on_a_monitor(x: int, y: int) -> bool:
+    """True if the screen point (real pixels) lies on a connected monitor."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        return bool(user32.MonitorFromPoint(wintypes.POINT(x, y), 0))  # DEFAULTTONULL
+    except Exception:       # not Windows: assume yes
+        return True
+
+
+class _ModalCount(type):
+    """Counts a dialog as open on its owner from the moment it is *constructed*.
+
+    CTkToplevel's constructor runs ``update()``, which processes pending clicks and
+    shortcuts; counting only in ``show()`` would let one of them start a second
+    action while the dialog is being built. A failed constructor releases the count.
+    """
+
+    def __call__(cls, master, *args, **kwargs):
+        owner = master.winfo_toplevel()
+        owner._modal_open = getattr(owner, "_modal_open", 0) + 1
+        try:
+            dlg = super().__call__(master, *args, **kwargs)
+        except BaseException:
+            owner._modal_open -= 1
+            raise
+        dlg._modal_owner = owner
+        return dlg
+
+
+class Dialog(ctk.CTkToplevel, metaclass=_ModalCount):
     """Centered, modal CTkToplevel. ``show()`` blocks (event loop keeps running)."""
+
+    def _release_modal(self) -> None:
+        owner = self.__dict__.pop("_modal_owner", None)
+        if owner is not None:
+            owner._modal_open -= 1
+
+    def destroy(self) -> None:
+        self._release_modal()
+        super().destroy()
 
     def __init__(self, master: tk.Misc, title: str, width: int = 480, height: int = 260,
                  resizable: bool = False) -> None:
@@ -154,11 +196,10 @@ class Dialog(ctk.CTkToplevel):
         self.geometry(f"{max(1, round(w / scale))}x{max(1, round(h / scale))}+{x}+{y}")
 
     def show(self) -> Any:
-        # The owner counts open modals: until the grab below takes effect, a second
-        # click or shortcut still reaches the main window, and its actions check
-        # this counter so they cannot start twice (e.g. two Apply runs).
+        # The owner counts open modals (see _ModalCount): until the grab below takes
+        # effect a second click or shortcut still reaches the main window, and its
+        # actions check the count so they cannot start twice (e.g. two Apply runs).
         owner = self.master.winfo_toplevel()
-        owner._modal_open = getattr(owner, "_modal_open", 0) + 1
         try:
             enable_keyboard(self)
             self._place()
@@ -167,7 +208,9 @@ class Dialog(ctk.CTkToplevel):
             self._grab()
             self.wait_window()
         finally:
-            owner._modal_open -= 1
+            self._release_modal()
+            if isinstance(owner, Dialog) and owner._alive():
+                owner._grab()     # nested dialog closed: the parent is modal again
         return self.result
 
     def _grab(self) -> None:
@@ -397,8 +440,13 @@ class ExtensionDialog(Dialog):
                                         corner_radius=theme.RADIUS)
         scroll.pack(fill="both", expand=True)
         self.vars: dict[str, tk.BooleanVar] = {}
+        # A partly selected type shows as ticked; once the user touches it (or uses
+        # Check all) a tick means "every file of this type", which differs from now.
+        self._partial = {ext for ext, total, checked in counts if 0 < checked < total}
+        self._touched: set[str] = set()
         for ext, total, checked in counts:
             var = tk.BooleanVar(value=checked > 0)
+            var.trace_add("write", lambda *_a, k=ext: self._touched.add(k))
             self.vars[ext] = var
             label = f".{ext}" if ext else "(no extension)"
             state = "" if checked in (0, total) else f"   ({checked:,} of {total:,} selected)"
@@ -421,7 +469,9 @@ class ExtensionDialog(Dialog):
             v.set(value)
 
     def _ok(self) -> None:
-        changed = {k: v.get() for k, v in self.vars.items() if v.get() != self._initial[k]}
+        changed = {k: v.get() for k, v in self.vars.items()
+                   if v.get() != self._initial[k]
+                   or (k in self._touched and k in self._partial)}
         self.close((changed, self.remember.get()))
 
 

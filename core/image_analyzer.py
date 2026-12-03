@@ -292,7 +292,9 @@ class ImageAnalyzer:
                 evidence["ocr"] = clamp(e, -1, 1)
                 notes["ocr"] = f"OCR found {ocr.words} word{'s' if ocr.words != 1 else ''}"
                 score = combine(evidence)
-            except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as exc:
+            except Exception as exc:  # noqa: BLE001 - OCR is optional: any failure
+                # (e.g. a torch/EasyOCR internal error) falls back to the heuristic
+                # score instead of sending the photo to Needs Review.
                 self._ocr_failures += 1
                 log.warning("OCR failed for %s: %s", item.path, exc)
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from core import config
+from core import config, fileops
 from core.executor import Executor
 from core.history import HistoryStore
 from core.models import RunEntry
@@ -228,3 +228,175 @@ def test_failed_cross_volume_undo_leaves_no_duplicates(tmp_path):
         assert (src / "a.txt").read_bytes() == b"payload" and not moved.exists()
     finally:
         wipe()
+
+
+# --------------------------------------------------------------------------- #
+# Second review round
+# --------------------------------------------------------------------------- #
+
+def test_undo_refuses_while_destination_unavailable(tmp_path):
+    """A disconnected destination must not turn the run into "undone"."""
+    src, dest, entries = build(tmp_path, {"a.txt": b"aaa"})
+    hist = HistoryStore()
+    res = Executor(hist).run(entries, "move", str(src), str(dest))
+    os.rename(dest, str(dest) + "_offline")
+    u = hist.undo(hist.load_run(res.run_id))
+    assert u.failed == 1 and hist.list_runs()[0].status == "completed"
+    os.rename(str(dest) + "_offline", dest)
+    u = hist.undo(hist.load_run(res.run_id))
+    assert u.restored == 1 and (src / "a.txt").read_bytes() == b"aaa"
+
+
+def test_interrupted_move_of_edited_file_is_still_moved_back(tmp_path):
+    src, dest = tmp_path / "src", tmp_path / "dest" / "Documents"
+    src.mkdir()
+    dest.mkdir(parents=True)
+    (dest / "r.docx").write_bytes(b"edited after the crash")        # size differs now
+    rec = RunEntry(str(src / "r.docx"), str(dest / "r.docx"), "move", 5, "Documents")
+    hist = HistoryStore()
+    run = _fake_run(hist, "move", src, dest.parent, [rec], "interrupted")
+    u = hist.undo(run)
+    assert u.restored == 1 and (src / "r.docx").read_bytes() == b"edited after the crash"
+
+
+def test_unresolvable_pending_entry_is_reported(tmp_path):
+    src, dest = tmp_path / "src", tmp_path / "dest" / "Documents"
+    src.mkdir()
+    dest.mkdir(parents=True)
+    (src / "c.txt").write_bytes(b"12345")
+    (dest / "c.txt").write_bytes(b"XXXXX")        # copy pending, content differs
+    rec = RunEntry(str(src / "c.txt"), str(dest / "c.txt"), "copy", 5, "Documents")
+    hist = HistoryStore()
+    u = hist.undo(_fake_run(hist, "copy", src, dest.parent, [rec], "interrupted"))
+    assert (dest / "c.txt").read_bytes() == b"XXXXX"
+    assert u.skipped == 1 and any("kept" in m for m in u.messages)
+
+
+def test_power_cut_temp_file_is_restored_not_deleted(tmp_path):
+    """Original deleted, rename into place lost: the temp file is the only copy."""
+    src, dest = tmp_path / "src", tmp_path / "dest" / "Videos"
+    src.mkdir()
+    dest.mkdir(parents=True)
+    tmp = dest / ("clip.mp4" + fileops.PARTIAL_SUFFIX)
+    tmp.write_bytes(b"v" * 50)
+    rec = RunEntry(str(src / "clip.mp4"), str(dest / "clip.mp4"), "move", 50, "Videos")
+    rec.temp_path = str(tmp)
+    hist = HistoryStore()
+    u = hist.undo(_fake_run(hist, "move", src, dest.parent, [rec], "interrupted"))
+    assert u.restored == 1 and (src / "clip.mp4").read_bytes() == b"v" * 50
+
+
+def test_journal_done_failure_stops_run_as_interrupted(tmp_path, monkeypatch):
+    src, dest, entries = build(tmp_path, {"a.txt": b"a", "b.txt": b"b"})
+    hist = HistoryStore()
+    from core.history import RunJournal
+
+    def broken_done(self, idx, rec):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(RunJournal, "done", broken_done)
+    res = Executor(hist).run(entries, "move", str(src), str(dest))
+    monkeypatch.undo()
+    assert res.status == "interrupted" and res.done == 1
+    assert sorted(os.listdir(src)) == ["b.txt"]           # stopped after the first file
+    u = hist.undo(hist.load_run(res.run_id))
+    assert u.restored == 1 and sorted(os.listdir(src)) == ["a.txt", "b.txt"]
+
+
+def test_marker_kept_while_newer_run_uses_destination(tmp_path):
+    src, dest, entries = build(tmp_path, {"a.txt": b"a"})
+    hist = HistoryStore()
+    r1 = Executor(hist).run(entries, "copy", str(src), str(dest))
+    (src / "b.txt").write_bytes(b"bb")
+    _, _, e2 = build(tmp_path, {"b.txt": b"bb"})
+    r2 = Executor(hist).run(e2, "copy", str(src), str(dest))
+    assert r2.done == 1
+    hist.undo(hist.load_run(r1.run_id))
+    assert (dest / config.DESTINATION_MARKER).exists()
+
+
+def test_undo_never_deletes_last_copy_when_delete_reports_error(tmp_path, monkeypatch):
+    src, dest, entries = build(tmp_path, {"only.txt": b"precious"})
+    hist = HistoryStore()
+    res = Executor(hist).run(entries, "move", str(src), str(dest))
+    real_move = fileops.move_file
+
+    def flaky(s, d, *a, **k):          # copy back works, delete "fails" after happening
+        fileops.copy_exclusive(s, d)
+        os.remove(long_path(s))
+        raise fileops.SourceDeleteFailed(64, "network name no longer available")
+    monkeypatch.setattr("core.history.move_file", flaky)
+    hist.undo(hist.load_run(res.run_id))
+    monkeypatch.setattr("core.history.move_file", real_move)
+    assert (src / "only.txt").read_bytes() == b"precious"
+
+
+def test_retry_after_interrupted_undo_leaves_no_duplicate(tmp_path):
+    src, dest, entries = build(tmp_path, {"m.txt": b"move me"})
+    hist = HistoryStore()
+    res = Executor(hist).run(entries, "move", str(src), str(dest))
+    placed = entries[0].dest_path
+    (src / "m.txt").write_bytes(b"move me")          # earlier undo copied it back...
+    hist.undo(hist.load_run(res.run_id))             # ...but did not delete `placed`
+    assert sorted(os.listdir(src)) == ["m.txt"] and not os.path.exists(placed)
+
+
+def test_very_long_name_copies(tmp_path):
+    name = "n" * 246 + ".txt"                         # 250 chars: legal on NTFS
+    src, dest, entries = build(tmp_path, {name: b"hello"})
+    res = Executor(HistoryStore()).run(entries, "copy", str(src), str(dest))
+    assert res.done == 1 and not res.errors
+
+
+def test_fat_dst_shift_is_not_a_modification(tmp_path):
+    src, dest, entries = build(tmp_path, {"a.txt": b"same"})
+    hist = HistoryStore()
+    res = Executor(hist).run(entries, "copy", str(src), str(dest))
+    run = hist.load_run(res.run_id)
+    e = run.entries[0]
+    st = os.stat(e.new_path)
+    os.utime(e.new_path, ns=(st.st_atime_ns, st.st_mtime_ns + 3600 * 10**9))   # +1 h
+    assert hist.copy_concern(e) is None
+    with open(e.new_path, "wb") as fh:                # real edit, same size
+        fh.write(b"diff")
+    assert hist.copy_concern(e) == "modified after the run"
+
+
+def test_format_mtime_never_raises():
+    from core.utils import format_mtime
+    assert format_mtime(-86400 * 10**9).startswith("1969-12-31")
+    assert format_mtime(0)
+    assert format_mtime(10**30) == "—"
+
+
+def test_validation_long_paths_and_unwritable_parent(tmp_path, monkeypatch):
+    from core import scanner
+    from core.scanner import validate_folders
+    deep = tmp_path
+    while len(str(deep)) < 300:
+        deep = deep / ("x" * 40)
+    os.makedirs(long_path(str(deep / "src")))
+    with open(long_path(str(deep / "src" / "f.txt")), "w") as fh:
+        fh.write("x")
+    v = validate_folders(str(deep / "src"), str(deep / "dest"), probe_write=True)
+    assert v.ok, v.errors
+    monkeypatch.setattr(scanner, "is_writable_dir", lambda p: False)
+    v = validate_folders(str(deep / "src"), str(deep / "dest"), probe_write=True)
+    assert not v.ok and "cannot be created" in v.errors[0]
+
+
+def test_validation_input_forms(tmp_path):
+    from core.scanner import validate_folders
+    from core.utils import clean_folder_input
+    (tmp_path / "src").mkdir()
+    (tmp_path / "file.txt").write_text("x")
+    assert clean_folder_input("D:") == "D:\\"
+    assert clean_folder_input(' "C:\\a\\b\\" ') == "C:\\a\\b"
+    assert "full path" in validate_folders("src", str(tmp_path / "d")).errors[0]
+    v = validate_folders(str(tmp_path / "src"), str(tmp_path / "file.txt"))
+    assert v.errors == ["The destination is a file, not a folder."]
+
+
+def test_rooted_path_without_drive_gets_one():
+    from core.utils import long_path as lp, norm_key
+    assert os.path.splitdrive(norm_key("\\Data\\x"))[0]
+    assert lp("\\Data\\x")[4:6].endswith(":")
