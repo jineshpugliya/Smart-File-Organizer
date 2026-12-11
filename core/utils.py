@@ -319,10 +319,13 @@ def open_folder(path: str) -> None:
 def reveal_file(path: str) -> None:
     """Open Explorer with the file selected (falls back to opening its folder)."""
     path = plain_path(path)
-    if IS_WINDOWS and os.path.exists(path):
+    full = long_path(path)          # plain checks report False beyond 260 characters
+    if IS_WINDOWS and len(path) < 260 and os.path.exists(full):
         subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
     else:
-        open_folder(os.path.dirname(path) if os.path.isfile(path) else path)
+        # explorer /select can't take \\?\ paths. Open the folder instead, never the
+        # file itself (os.startfile on a file would launch its program).
+        open_folder(path if os.path.isdir(full) else os.path.dirname(path))
 
 
 def no_window_flags() -> int:
@@ -340,8 +343,11 @@ def setup_logging(level: int = logging.INFO) -> Path:
     if any(isinstance(h, logging.handlers.RotatingFileHandler) for h in root.handlers):
         return log_file
     root.setLevel(level)
+    # backslashreplace: a file name with an unpaired surrogate (legal on NTFS) is
+    # logged as \udc80 instead of the whole line being dropped.
     handler = logging.handlers.RotatingFileHandler(log_file, maxBytes=2_000_000,
-                                                   backupCount=3, encoding="utf-8")
+                                                   backupCount=3, encoding="utf-8",
+                                                   errors="backslashreplace")
     handler.setFormatter(logging.Formatter(
         "%(asctime)s %(levelname)-7s %(threadName)s %(name)s: %(message)s"))
     root.addHandler(handler)

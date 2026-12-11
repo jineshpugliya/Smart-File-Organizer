@@ -478,3 +478,38 @@ def test_root_folder_with_trailing_dot_is_used_as_is(tmp_path):
     assert r.done == 1
     assert os.path.exists(long_path(os.path.join(dest, "Documents", "right.txt")))
     assert not os.path.exists(tmp_path / "dest")
+
+
+def test_log_keeps_lines_with_unpaired_surrogates(tmp_path):
+    import logging
+    from core import utils
+    path = utils.setup_logging()
+    try:
+        logging.getLogger("t").warning("Failed: %s", "C:\\x\\bad\udc80name.jpg")
+        for h in logging.getLogger().handlers:
+            h.flush()
+        assert "bad\\udc80name.jpg" in path.read_text(encoding="utf-8")
+    finally:
+        root = logging.getLogger()
+        for h in list(root.handlers):
+            if isinstance(h, logging.handlers.RotatingFileHandler):
+                root.removeHandler(h)
+                h.close()
+
+
+def test_reveal_long_path_opens_folder_not_file(tmp_path, monkeypatch):
+    from core import utils
+    folder = tmp_path
+    while len(str(folder)) < 280:
+        folder = folder / ("d" * 40)
+    os.makedirs(long_path(str(folder)))
+    f = folder / "a.txt"
+    with open(long_path(str(f)), "w") as fh:
+        fh.write("x")
+    opened, launched = [], []
+    monkeypatch.setattr(utils, "open_folder", opened.append)
+    monkeypatch.setattr(utils.subprocess, "Popen", lambda *a, **k: launched.append(a))
+    utils.reveal_file(str(f))
+    assert opened == [str(folder)] and not launched
+    utils.reveal_file(str(tmp_path / "short.txt"))     # missing short path: its folder
+    assert opened[-1] == str(tmp_path)
